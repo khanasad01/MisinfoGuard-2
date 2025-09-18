@@ -9,6 +9,13 @@ import { z } from "zod";
 
 import { sharedPostgresStorage } from "./storage";
 import { inngest, inngestServe } from "./inngest";
+import { techginiAgent } from "./agents/techginiAgent";
+import { techginiWorkflow } from "./workflows/techginiWorkflow";
+import { misinformationAnalysisTool } from "./tools/misinformationAnalysisTool";
+import { ncrpComplaintTool } from "./tools/ncrpComplaintTool";
+import { telegramResponseTool } from "./tools/telegramResponseTool";
+import { registerTelegramTrigger } from "../triggers/telegramTriggers";
+import type { TriggerInfoTelegramOnNewMessage } from "../triggers/telegramTriggers";
 
 class ProductionPinoLogger extends MastraLogger {
   protected logger: pino.Logger;
@@ -53,13 +60,17 @@ class ProductionPinoLogger extends MastraLogger {
 
 export const mastra = new Mastra({
   storage: sharedPostgresStorage,
-  agents: {},
-  workflows: {},
+  agents: { techginiAgent },
+  workflows: { techginiWorkflow },
   mcpServers: {
     allTools: new MCPServer({
       name: "allTools",
       version: "1.0.0",
-      tools: {},
+      tools: {
+        misinformationAnalysisTool,
+        ncrpComplaintTool,
+        telegramResponseTool,
+      },
     }),
   },
   bundler: {
@@ -122,6 +133,47 @@ export const mastra = new Mastra({
         // 3. Establishing a publish-subscribe system for real-time monitoring
         //    through the workflow:${workflowId}:${runId} channel
       },
+      ...registerTelegramTrigger({
+        triggerType: "telegram/message",
+        handler: async (mastra: Mastra, triggerInfo: TriggerInfoTelegramOnNewMessage) => {
+          const logger = mastra.getLogger();
+          logger?.info("📝 [Telegram Trigger] Received message", { triggerInfo });
+
+          const chatId = triggerInfo.payload?.message?.chat?.id?.toString();
+          const message = triggerInfo.params.message;
+          const userName = triggerInfo.params.userName;
+
+          if (!chatId || !message) {
+            logger?.warn("📝 [Telegram Trigger] Missing chat ID or message", { chatId, message });
+            return;
+          }
+
+          const threadId = `telegram/${chatId}`;
+          
+          try {
+            const run = await mastra.getWorkflow("techginiWorkflow").createRunAsync();
+            await run.start({
+              inputData: {
+                message,
+                threadId,
+                chatId,
+              }
+            });
+
+            logger?.info("✅ [Telegram Trigger] Workflow started successfully", {
+              chatId,
+              threadId,
+              userName,
+            });
+          } catch (error) {
+            logger?.error("❌ [Telegram Trigger] Failed to start workflow", {
+              error: String(error),
+              chatId,
+              message,
+            });
+          }
+        },
+      }),
     ],
   },
   logger:
